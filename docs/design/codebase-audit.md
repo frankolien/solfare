@@ -2,7 +2,7 @@
 
 > **Status.** Tiers 0–4 are fixed, plus most of 5, 6.1 and 6.5, and the parts
 > of 7 that were actively misleading. The analyzer is clean (from 154 issues
-> under the new rules) and the suite is at 318 tests, up from 242.
+> under the new rules) and the suite is at 438 tests, up from 242.
 >
 > **Still open, and why:**
 >

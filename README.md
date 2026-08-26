@@ -2,11 +2,11 @@
 
 A self-built clone of the Solflare wallet, written from scratch in Flutter. Built solo as a deep-dive into wallet security, Solana RPC, and the mobile patterns a self-custody app has to get right.
 
-**Where it's strong:** the security core. Centralized [`Keyring`](lib/core/wallet/keyring.dart) primitive for every signing call site, versioned PBKDF2 envelope for passcode storage with silent legacy-plaintext migration ([ADR 0002](docs/adr/0002-versioned-pbkdf2-passcode-envelope.md)), `FlutterSecureStorage` explicitly configured with `KeychainAccessibility.first_unlock_this_device`, intermediate-buffer scrubbing after key derivation, post-send polling fallback for flaky WebSockets, in-flight wallet-switch guards so stale balance responses can't pollute the new account's UI, lifecycle-aware WebSocket with exponential backoff, an iOS-side `MethodChannel` that paints a privacy overlay on the app-switcher snapshot, and 29 unit tests for the security primitives.
+**Where it's strong:** the security core. Centralized [`Keyring`](lib/core/wallet/keyring.dart) primitive for every signing call site, versioned PBKDF2 envelope for passcode storage with silent legacy-plaintext migration ([ADR 0002](docs/adr/0002-versioned-pbkdf2-passcode-envelope.md)), `FlutterSecureStorage` explicitly configured with `KeychainAccessibility.first_unlock_this_device`, intermediate-buffer scrubbing after key derivation, post-send polling fallback for flaky WebSockets, in-flight wallet-switch guards so stale balance responses can't pollute the new account's UI, lifecycle-aware WebSocket with exponential backoff, an iOS-side `MethodChannel` that paints a privacy overlay on the app-switcher snapshot, a biometric unlock whose Keychain item is bound to `biometryCurrentSet` so enrolling a new face invalidates it, and a [transaction preview](lib/core/solana/preview/preview_engine.dart) that decodes and risk-checks every instruction before anything is signed. 438 tests.
 
-**Where it's not:** this is a Flutter-only project. There is no advanced native iOS or Android code beyond the screenshot-blocking `MethodChannel` — no Secure Enclave integration, no hardware wallet support, no SSL pinning, no deep-link / Universal Link / MWA wiring. Android release still signs with debug keys. PBKDF2 iteration count is 100k, below the 2025 OWASP recommendation of ~600k (the version envelope is set up for an upgrade). And as a solo project, it has no shipped-to-production scar tissue — only what I learned reverse-engineering Solflare.
+**Where it's not:** this is a Flutter-only project. There is no advanced native iOS or Android code beyond the screenshot-blocking and deep-link `MethodChannel`s — no Secure Enclave integration, no hardware wallet support, no SSL pinning, no Universal Link or Mobile Wallet Adapter wiring (`solfare://` deep links are wired; the OS-verified ones are not). Android release still signs with debug keys. PBKDF2 iteration count is 100k, below the 2025 OWASP recommendation of ~600k (the version envelope is set up for an upgrade). And as a solo project, it has no shipped-to-production scar tissue — only what I learned reverse-engineering Solflare.
 
-If you're hiring for a wallet team and the bar is "production native iOS expertise," this repo can't carry that case alone. If the bar is "Flutter engineer who understands what a self-custody wallet has to get right, and who treats AI output as a draft," this repo is exactly that.
+A wallet is judged on the parts a user never sees: what a transaction will do before it's signed, which key is in memory and when it's wiped, what the balance says when the socket drops mid wallet-switch. That's where this repo spends its effort, and it's what I'd want to be measured on — designing for the failure case first, writing the design down before the code, and shipping the test that would have caught the bug. The limits above are listed on purpose; I'd rather be read accurately than impressively.
 
 ## What it does
 
@@ -17,7 +17,9 @@ If you're hiring for a wallet team and the bar is "production native iOS experti
 - **Swap** — Jupiter v2 (`/order` + `/execute`) with v0-VersionedTransaction signing on-device.
 - **Staking** — single bundled `createAccount + initialize + delegate` transaction so a partial land doesn't leave orphan stake accounts.
 - **Market data** — CoinGecko-backed prices and charts via a singleton client with serialised queue, in-flight coalescing, and stale-cache fallback on 429.
-- **In-app dApp browser**, address book, l10n, light/dark themes, configurable RPC (Mainnet / Devnet).
+- **Transaction preview** — every instruction decoded against a program registry and run through a risk engine, so the approval sheet says what will actually move rather than showing a blob of base64.
+- **Biometric unlock** — Face ID releases the wrap key from the Keychain itself; the OS is the gate, not a boolean in Dart.
+- **In-app dApp browser** with `solfare://` deep-link requests and a connected-apps list, address book, l10n, light/dark themes, configurable RPC (Mainnet / Devnet).
 
 ## Security model
 
@@ -29,6 +31,7 @@ If you're hiring for a wallet team and the bar is "production native iOS experti
 | Intermediate seed + privkey bytes | `try/finally` zeroing inside `Keyring`; `ExportPrivateKeyScreen` scrubs displayed key bytes on dispose |
 | Screenshot / app-switcher leak | Android `FLAG_SECURE`; iOS routes through a `MethodChannel` to a Swift handler that paints a privacy overlay on `willResignActive` |
 | Clipboard | `SecureClipboard.copySensitive` auto-clears after 30s only if the value hasn't changed |
+| Biometric unlock | Wrap key stored under `KeychainAccessibility.passcode` + `AccessControlFlag.biometryCurrentSet` — the OS releases it only after authenticating the holder, and a newly enrolled face or finger invalidates it |
 | Brute-force | 5-attempt lockout in `PasscodeBloc` with backoff |
 | Fresh-install hygiene | `_wipeSecureStorageOnFreshInstall` clears stranded Keychain entries on first run after install |
 
@@ -51,18 +54,20 @@ lib/
 ├── shared/             # splash, onboarding, reusable widgets
 └── l10n/
 ios/Runner/
-└── AppDelegate.swift   # MethodChannel for app-switcher privacy overlay
+└── AppDelegate.swift   # MethodChannels: app-switcher privacy overlay, solfare:// deep links
 test/
-├── core/security/      # passcode_crypto, secure_screen
-├── core/wallet/        # keyring (BIP-44 determinism, invariants)
-├── core/network/       # http_retry (retry-then-succeed, timeout, max-attempts)
-└── features/wallet/    # wallet_accounts_store (fake FlutterSecureStorage via setMockMethodCallHandler)
+├── core/security/      # passcode envelope + migration, mnemonic envelope, biometric lock, app lock
+├── core/wallet/        # keyring (BIP-44 determinism, invariants, secret parsing)
+├── core/solana/        # instruction decoder, risk engine, recipient check, dApp sessions, Solana Pay
+├── core/network/       # http_retry (retry-then-succeed, timeout, max-attempts), friendly error mapping
+├── core/currency/      # money formatting across 20 currencies
+└── features/           # wallet, swap, market, staking, settings, homepage
 docs/
 ├── adr/                # architecture decision records
 └── learning/           # personal build-journal markdowns (gitignored from main tracking)
 ```
 
-29 unit tests for the security primitives. Storage tests fake `FlutterSecureStorage` via `TestDefaultBinaryMessenger` so they run without a device or emulator. Run with `flutter test`.
+438 tests across 43 files, from the passcode envelope out to swap pair selection and the swap screen's height budget. Storage tests fake `FlutterSecureStorage` via `TestDefaultBinaryMessenger` so they run without a device or emulator. Run with `flutter test`.
 
 ## Tech stack
 
